@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Sketch Block Game</title>
+    
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Reenie+Beanie&display=swap" rel="stylesheet">
+    
+    <style>
+        body {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            margin: 0;
+            background-color: #f0f0f0;
+            font-family: sans-serif;
+        }
+
+        #main-wrapper {
+            width: 210px; 
+        }
+
+        #game-container {
+            border: 2px solid #000; 
+            box-shadow: 0 0 8px rgba(0, 0, 0, 0.4); 
+            background-color: #FFF; 
+            image-rendering: pixelated; 
+            border-radius: 10px;
+        }
+
+        #status {
+            text-align: center;
+            margin-top: 10px;
+            color: #666; 
+            font-size: 13px;
+            font-family: 'Reenie Beanie', cursive; 
+            text-transform: uppercase; 
+        }
+    </style>
+</head>
+<body>
+
+    <div id="main-wrapper">
+        <div id="game-container">
+            <canvas id="gameCanvas" width="200" height="400"></canvas>
+        </div>
+        <div id="status"></div> 
+    </div>
+
+    <script>
+        // --- Game Settings ---
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const statusDisplay = document.getElementById('status');
+
+        const COLS = 10;
+        const ROWS = 20;
+        const BLOCK_SIZE = 20;
+        const CORNER_RADIUS = 3; // 블록 모서리의 둥근 정도 (px)
+        const OUTLINE_THICKNESS = 1.5; // 블록 테두리 두께 (움직이는/쌓인 블록 모두 동일)
+
+        const PIECES = [
+            null, 
+            [[1, 1], [1, 1]], // O
+            [[0, 2, 0, 0], [0, 2, 0, 0], [0, 2, 0, 0], [0, 2, 0, 0]], // I
+            [[0, 3, 0], [0, 3, 0], [0, 3, 3]] // L
+        ];
+
+        // --- Game State Variables ---
+        let board;
+        let score;
+        let currentPiece;
+        let isPlaying;
+        let dropCounter;
+        let dropInterval;
+        let lastTime;
+
+        // --- Helper Functions ---
+
+        function forEachBlock(matrix, x, y, callback) {
+            for (let r = 0; r < matrix.length; r++) {
+                for (let c = 0; c < matrix[r].length; c++) {
+                    if (matrix[r][c] !== 0) {
+                        const result = callback(x + c, y + r, matrix[r][c]);
+                        if (result === false) {
+                            return false; 
+                        }
+                    }
+                }
+            }
+            return true; 
+        }
+
+        // 삐뚤거림 강도 (0.3은 꽤 미세한 편)
+        function getRandomOffset(coord, strength = 0.3) { 
+            return coord + (Math.random() - 0.5) * strength * BLOCK_SIZE * 0.1; 
+        }
+
+        /**
+         * [신규 헬퍼 함수] 둥근 모서리와 삐뚤거리는 느낌이 있는 사각형 윤곽선을 그립니다.
+         * @param {number} x - 보드 x 좌표
+         * @param {number} y - 보드 y 좌표
+         * @param {number} blockSize - 블록 크기
+         * @param {number} radius - 모서리 둥근 정도
+         * @param {number} offsetStrength - 삐뚤거림 강도
+         */
+        function drawRoundedRectOutline(x, y, blockSize, radius, offsetStrength) {
+            const px = x * blockSize;
+            const py = y * blockSize;
+
+            // 삐뚤거리는 모서리 좌표 계산
+            const p1x = getRandomOffset(px, offsetStrength);                 // 좌상단 X
+            const p1y = getRandomOffset(py, offsetStrength);                 // 좌상단 Y
+            const p2x = getRandomOffset(px + blockSize, offsetStrength);     // 우상단 X
+            const p2y = getRandomOffset(py, offsetStrength);                 // 우상단 Y
+            const p3x = getRandomOffset(px + blockSize, offsetStrength);     // 우하단 X
+            const p3y = getRandomOffset(py + blockSize, offsetStrength);     // 우하단 Y
+            const p4x = getRandomOffset(px, offsetStrength);                 // 좌하단 X
+            const p4y = getRandomOffset(py + blockSize, offsetStrength);     // 좌하단 Y
+
+            // 둥근 사각형 경로 시작
+            ctx.beginPath();
+            
+            // ctx.roundRect는 HTML Canvas 2D Context API의 새로운 기능입니다.
+            // 모든 브라우저에서 지원되지 않을 수 있지만, 최신 버전에서는 잘 작동합니다.
+            // 지원하지 않는 경우를 위해 폴리필(polyfill)을 사용하거나 수동으로 곡선을 그려야 하지만,
+            // 여기서는 심플함을 위해 기본 지원을 가정합니다.
+            if (typeof ctx.roundRect === 'function') {
+                 ctx.roundRect(
+                    Math.min(p1x, p4x), // 가장 왼쪽 X
+                    Math.min(p1y, p2y), // 가장 위쪽 Y
+                    Math.max(p2x, p3x) - Math.min(p1x, p4x), // 너비
+                    Math.max(p3y, p4y) - Math.min(p1y, p2y), // 높이
+                    radius
+                );
+            } else {
+                // roundRect 미지원 시 대체 로직 (간단한 사각형)
+                ctx.moveTo(p1x, p1y);
+                ctx.lineTo(p2x, p2y);
+                ctx.lineTo(p3x, p3y);
+                ctx.lineTo(p4x, p4y);
+                ctx.closePath();
+            }
+
+            ctx.fill();
+            ctx.stroke();
+        }
+
+        // --- Drawing Functions ---
+
+        function drawBoard() {
+            // 1. 배경 + 그리드 그리기
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            ctx.strokeStyle = '#DDDDDD'; 
+            ctx.lineWidth = 0.5;        
+
+            for (let r = 0; r <= ROWS; r++) {
+                ctx.beginPath();
+                ctx.moveTo(0, r * BLOCK_SIZE);
+                ctx.lineTo(canvas.width, r * BLOCK_SIZE);
+                ctx.stroke();
+            }
+            for (let c = 0; c <= COLS; c++) {
+                ctx.beginPath();
+                ctx.moveTo(c * BLOCK_SIZE, 0);
+                ctx.lineTo(c * BLOCK_SIZE, canvas.height);
+                ctx.stroke();
+            }
+
+            // 2. 쌓인 블록 그리기 (각 블록을 둥근 사각형으로)
+            for (let r = 0; r < ROWS; r++) {
+                for (let c = 0; c < COLS; c++) {
+                    if (board[r][c] !== 0) {
+                        ctx.fillStyle = '#FFFFFF';   
+                        ctx.strokeStyle = '#000000'; 
+                        ctx.lineWidth = OUTLINE_THICKNESS; // [수정] 일관된 두께
+                        
+                        drawRoundedRectOutline(c, r, BLOCK_SIZE, CORNER_RADIUS, 0.2); // 삐뚤거림 강도 조절
+                    }
+                }
+            }
+        }
+        
+        /**
+         * [수정됨] 현재 움직이는 조각을 각 블록별 둥근 사각형으로 그립니다.
+         */
+        function drawPiece() {
+            if (!currentPiece) return;
+
+            ctx.fillStyle = '#FFFFFF';   
+            ctx.strokeStyle = '#000000'; 
+            ctx.lineWidth = OUTLINE_THICKNESS; // [수정] 일관된 두께
+            
+            forEachBlock(currentPiece.matrix, currentPiece.x, currentPiece.y, (x, y) => {
+                drawRoundedRectOutline(x, y, BLOCK_SIZE, CORNER_RADIUS, 0.3); // 움직이는 블록은 약간 더 삐뚤게
+            });
+        }
+        
+        function drawMessage(text1, text2, color1, color2, fontSize1, fontSize2) {
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.8)'; 
+            ctx.fillRect(0, 0, canvas.width, canvas.height); 
+
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle'; 
+            
+            const centerLineY = canvas.height / 2;
+            const lineSpacing = 5;
+            const totalTextHeight = fontSize1 + lineSpacing + fontSize2; 
+
+            ctx.font = `${fontSize1}px 'Reenie Beanie', cursive`; 
+            ctx.fillStyle = '#000000'; 
+            const text1Y = centerLineY - (totalTextHeight / 2) + (fontSize1 / 2); 
+            ctx.fillText(text1.toUpperCase(), canvas.width / 2, text1Y); 
+            
+            ctx.font = `${fontSize2}px 'Reenie Beanie', cursive`;
+            ctx.fillStyle = '#333333'; 
+            const text2Y = text1Y + (fontSize1 / 2) + lineSpacing + (fontSize2 / 2);
+            ctx.fillText(text2.toUpperCase(), canvas.width / 2, text2Y); 
+        }
+
+
+        // --- Game Logic Functions (변경 없음) ---
+        
+        function isValidMove(matrix, newX, newY) {
+            return forEachBlock(matrix, newX, newY, (boardX, boardY, colorId) => {
+                if (boardX < 0 || boardX >= COLS || boardY >= ROWS) {
+                    return false;
+                }
+                if (boardY >= 0 && board[boardY][boardX] !== 0) {
+                    return false;
+                }
+                return true; 
+            });
+        }
+
+        function rotateMatrix(matrix) {
+            if (matrix.length === 2) return matrix; 
+            
+            const N = matrix.length;
+            const newMatrix = Array.from({ length: N }, () => Array(N).fill(0));
+            for (let r = 0; r < N; r++) {
+                for (let c = 0; c < N; c++) {
+                    newMatrix[c][N - 1 - r] = matrix[r][c];
+                }
+            }
+            return newMatrix;
+        }
+        
+        function kickRotate() {
+            if (!currentPiece || currentPiece.matrix.length === 2) return;
+            
+            const rotatedMatrix = rotateMatrix(currentPiece.matrix);
+            const kicks = [0, -1, 1];
+
+            for (const kick of kicks) {
+                const newX = currentPiece.x + kick;
+                if (isValidMove(rotatedMatrix, newX, currentPiece.y)) {
+                    currentPiece.matrix = rotatedMatrix;
+                    currentPiece.x = newX;
+                    return; 
+                }
+            }
+        }
+
+        function spawnPiece() {
+            const id = Math.floor(Math.random() * (PIECES.length - 1)) + 1;
+            const matrix = PIECES[id];
+            
+            currentPiece = {
+                id: id,
+                matrix: matrix,
+                x: Math.floor(COLS / 2) - Math.floor(matrix[0].length / 2),
+                y: 0 
+            };
+
+            if (!isValidMove(currentPiece.matrix, currentPiece.x, currentPiece.y)) {
+                isPlaying = false; 
+                currentPiece = null;
+            } 
+        }
+
+        function movePiece(dx, dy) {
+            if (!currentPiece) return;
+            
+            const newX = currentPiece.x + dx;
+            const newY = currentPiece.y + dy;
+            
+            if (isValidMove(currentPiece.matrix, newX, newY)) {
+                currentPiece.x = newX;
+                currentPiece.y = newY;
+                return true;
+            }
+            return false;
+        }
+
+        function lockPiece() {
+            if (!currentPiece) return;
+            
+            forEachBlock(currentPiece.matrix, currentPiece.x, currentPiece.y, (x, y, colorId) => {
+                if (y >= 0) {
+                    board[y][x] = colorId;
+                }
+            });
+            
+            clearLines();
+            spawnPiece();
+        }
+        
+        function clearLines() {
+            let linesCleared = 0;
+            for (let r = ROWS - 1; r >= 0; r--) {
+                if (board[r].every(cell => cell !== 0)) {
+                    linesCleared++;
+                    board.splice(r, 1);
+                    board.unshift(Array(COLS).fill(0));
+                    r++; 
+                }
+            }
+            
+            if (linesCleared > 0) {
+                score += linesCleared * 10;
+            }
+        }
+
+        function drop() {
+            if (!currentPiece) return;
+            
+            if (!movePiece(0, 1)) {
+                lockPiece();
+            }
+        }
+        
+        function resetGame() {
+            board = Array.from({ length: ROWS }, () => Array(COLS).fill(0));
+            score = 0;
+            currentPiece = null;
+            isPlaying = true;
+            dropCounter = 0;
+            dropInterval = 1000; 
+            lastTime = 0;
+            spawnPiece();
+        }
+
+
+        // --- Game Loop and Start/Stop ---
+        
+        function gameLoop(time = 0) {
+            drawBoard(); 
+
+            if (!isPlaying) {
+                if (score === 0 && !currentPiece) {
+                    drawMessage("GAME START", "Press Enter", '#333', '#777', 24, 14); 
+                    statusDisplay.textContent = "Controls: ←→↑↓ | Start: Enter";
+                } else {
+                    drawMessage("GAME OVER", `Score: ${score}`, '#000', '#333', 28, 18); 
+                    statusDisplay.textContent = `Final Score: ${score} | Restart: Enter`;
+                }
+            } else {
+                const deltaTime = time - lastTime;
+                lastTime = time;
+
+                dropCounter += deltaTime;
+                if (dropCounter > dropInterval) {
+                    drop();
+                    dropCounter = 0;
+                }
+
+                drawPiece(); 
+                statusDisplay.textContent = `Score: ${score}`;
+            }
+
+            requestAnimationFrame(gameLoop); 
+        }
+
+        // --- Keyboard Input Handler (변경 없음) ---
+        document.addEventListener('keydown', event => {
+            if (event.key === 'Enter') {
+                if (!isPlaying) {
+                    resetGame();
+                }
+                return;
+            }
+            
+            if (!isPlaying || !currentPiece) return;
+
+            switch (event.key) {
+                case 'ArrowLeft':
+                    movePiece(-1, 0); 
+                    break;
+                case 'ArrowRight':
+                    movePiece(1, 0); 
+                    break;
+                case 'ArrowDown':
+                    drop(); 
+                    dropCounter = 0; 
+                    break;
+                case 'ArrowUp': 
+                    kickRotate();
+                    break;
+            }
+        });
+
+
+        // --- Initialization ---
+        isPlaying = false;
+        board = Array.from({ length: ROWS }, () => Array(COLS).fill(0));
+        score = 0;
+        currentPiece = null;
+        gameLoop(); 
+    </script>
+
+</body>
+</html>
